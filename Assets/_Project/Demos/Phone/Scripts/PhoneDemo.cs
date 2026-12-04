@@ -489,8 +489,9 @@ namespace CardboardXR.Demos.Phone
     }
 
     // Screen taps (the viewer's button) on the virtual screen become touches; pinches go through
-    // PhoneDemo.TryBeginPinch instead.
-    public class PhoneScreenTouch : MonoBehaviour, IPointerDownHandler, IPointerUpHandler
+    // PhoneDemo.TryBeginPinch instead. A touch surface, so holding the tap to drag or scroll doesn't
+    // recenter the view, which turned the whole room a second into every long touch.
+    public class PhoneScreenTouch : MonoBehaviour, IPointerDownHandler, IPointerUpHandler, CardboardXR.Interaction.IGazeTouchSurface
     {
         public PhoneDemo Demo { get; set; }
 
