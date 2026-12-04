@@ -7,22 +7,22 @@ using UnityEngine.UI;
 
 namespace CardboardXR.Interaction
 {
-    // Cardboard's gaze input. A ray from the middle of the head picks what the user looks at, and a
-    // screen tap, which is what a viewer's button does, clicks it. Targets get the standard UI pointer
-    // events (enter, exit, down, up and click), so Buttons on world-space canvases with a GazeCanvas
-    // work, and so do colliders with handlers such as GazeHighlight. A tap that lands on screen-space
-    // UI goes to that UI instead. Holding the tap invokes OnHold instead of clicking, except on an IGazeTouchSurface; the calibration
-    // scene recenters with it. Real surfaces, such as detected planes, don't hide world-space UI or
-    // clickable objects behind them: in VR those are seen and the surfaces aren't, and in passthrough
-    // they draw over the surfaces. Other virtual things behind a real surface, like a virtual room's
-    // walls, stay hidden, so the surface can still be pointed at. Another ray, such as a tracked
-    // hand's, can point instead of the head (RayOverride).
     // Marks something pressed like a touch screen, which a press may be held on to drag, scroll or
     // long-press: holding it doesn't invoke OnHold (recentering).
     public interface IGazeTouchSurface
     {
     }
 
+    // Cardboard's gaze input. A ray from the middle of the head picks what the user looks at, and a
+    // screen tap, which is what a viewer's button does, clicks it. Targets get the standard UI pointer
+    // events (enter, exit, down, up and click), so Buttons on world-space canvases with a GazeCanvas
+    // work, and so do colliders with handlers such as GazeHighlight. A tap that lands on screen-space
+    // UI goes to that UI instead. Holding the tap invokes OnHold instead of clicking, except on an
+    // IGazeTouchSurface; the calibration scene recenters with it. Real surfaces, such as detected planes, don't hide world-space UI or
+    // clickable objects behind them: in VR those are seen and the surfaces aren't, and in passthrough
+    // they draw over the surfaces. Other virtual things behind a real surface, like a virtual room's
+    // walls, stay hidden, so the surface can still be pointed at. Another ray, such as a tracked
+    // hand's, can point instead of the head (RayOverride).
     public class GazePointer : MonoBehaviour
     {
         [SerializeField] GazeReticle m_Reticle;
