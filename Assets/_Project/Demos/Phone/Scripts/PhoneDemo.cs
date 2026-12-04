@@ -12,8 +12,23 @@ namespace CardboardXR.Demos.Phone
     // (see PhoneScreenBridge.java); each frame is copied onto the screen here. Look at the screen
     // and pinch (or tap the phone) to touch it; keep pinching and turn your head to drag or scroll.
     // Needs the Shizuku app installed and started. Logs [Phone].
+    // While a hand is tracked, it aims instead of the head: the ray runs from the eyes through the
+    // index finger's knuckle, which, unlike the fingertips, stays put as the fingers close, so a pinch
+    // touches where the hand was pointing. A dot shows where. When the hand is lost, the head aims again.
+    // Runs after the head pose (−90) and before the gaze pointer (0), so the gaze uses this frame's ray.
+    [DefaultExecutionOrder(-50)]
     public class PhoneDemo : Demo, IPinchHandler
     {
+        // MediaPipe's index finger knuckle (metacarpophalangeal joint).
+        const int k_IndexKnuckle = 5;
+        // How long the hand can be lost, in seconds, before the head aims again.
+        const float k_HandLostSeconds = 0.3f;
+        // The aim's smoothing time constant, in seconds: steadies tracking jitter.
+        const float k_AimSmoothSeconds = 0.06f;
+        const float k_CursorDegrees = 0.9f;
+        static readonly Color k_CursorReady = Color.white;
+        static readonly Color k_CursorPinching = new(1f, 0.85f, 0.2f);
+
         const int k_Width = 1280;
         const int k_Height = 720;
         const int k_Dpi = 220;
@@ -45,6 +60,11 @@ namespace CardboardXR.Demos.Phone
         Vector2 m_TouchPixel;
         float m_NextStatePoll;
         int m_Frames;
+        Renderer m_Cursor;
+        Material m_CursorMaterial;
+        Vector3 m_AimDirection;
+        float m_HandLastSeen = float.NegativeInfinity;
+        bool m_HandAiming;
 
         public override void OnDemoEnter(CoreServices core)
         {
@@ -62,6 +82,7 @@ namespace CardboardXR.Demos.Phone
             BuildScreen();
             BuildToolbar();
             BuildAppPanel();
+            BuildCursor();
             Recenter();
             Debug.Log("[Phone] Ready");
             Connect();
@@ -71,7 +92,12 @@ namespace CardboardXR.Demos.Phone
         {
             if (ReferenceEquals(PinchRouter.Handler, this))
                 PinchRouter.Clear();
+            if (core.Gaze != null)
+                core.Gaze.RayOverride = null;
+            m_HandAiming = false;
             EndTouch();
+            if (m_CursorMaterial != null)
+                Destroy(m_CursorMaterial);
             m_Native?.Dispose();
             m_Native = null;
             if (m_Texture != null)
@@ -91,6 +117,7 @@ namespace CardboardXR.Demos.Phone
         {
             if (m_Native == null)
                 return;
+            UpdateHandAim();
             if (m_Native.CopyFrame())
             {
                 m_Texture.LoadRawTextureData(m_Native.Pixels);
@@ -109,7 +136,58 @@ namespace CardboardXR.Demos.Phone
             }
         }
 
+        void LateUpdate()
+        {
+            if (m_Cursor == null)
+                return;
+            // On whatever the gaze pointer found along the hand's ray, this frame.
+            var gaze = m_Core != null ? m_Core.Gaze : null;
+            var shown = m_HandAiming && gaze != null && gaze.RayOverride.HasValue && gaze.Target != null;
+            m_Cursor.enabled = shown;
+            if (!shown)
+                return;
+            var ray = gaze.RayOverride.Value;
+            var distance = gaze.TargetDistance;
+            var dot = m_Cursor.transform;
+            // Just short of the surface, so it isn't buried in it.
+            dot.position = ray.GetPoint(Mathf.Max(0.05f, distance - 0.01f));
+            dot.localScale = Vector3.one * (2f * distance * Mathf.Tan(k_CursorDegrees * Mathf.Deg2Rad / 2f));
+            m_CursorMaterial.color = m_Touching ? k_CursorPinching : k_CursorReady;
+        }
+
         // --- Input ---------------------------------------------------------------------------
+
+        // Points the gaze along the hand's ray while a hand is tracked, and back at the head when not.
+        void UpdateHandAim()
+        {
+            var gaze = m_Core != null ? m_Core.Gaze : null;
+            if (gaze == null)
+                return;
+            var tracker = m_Core.HandTracker;
+            var now = Time.unscaledTime;
+            var eyes = gaze.transform.position;
+            if (tracker != null && tracker.isActiveAndEnabled && tracker.IsTracking && !tracker.IsPaused)
+            {
+                var toKnuckle = tracker.Joints[k_IndexKnuckle] - eyes;
+                if (toKnuckle.sqrMagnitude > 1e-4f)
+                {
+                    var direction = toKnuckle.normalized;
+                    var lost = now - m_HandLastSeen > k_HandLostSeconds;
+                    m_AimDirection = lost
+                        ? direction
+                        : Vector3.Slerp(m_AimDirection, direction, 1f - Mathf.Exp(-Time.unscaledDeltaTime / k_AimSmoothSeconds));
+                    m_HandLastSeen = now;
+                }
+            }
+
+            var aiming = now - m_HandLastSeen <= k_HandLostSeconds;
+            if (aiming != m_HandAiming)
+            {
+                m_HandAiming = aiming;
+                Debug.Log(aiming ? "[Phone] Hand aims" : "[Phone] Head aims");
+            }
+            gaze.RayOverride = aiming ? new Ray(eyes, m_AimDirection) : null;
+        }
 
         public bool TryBeginPinch(GameObject gazeTarget, PinchSource source)
         {
@@ -180,7 +258,7 @@ namespace CardboardXR.Demos.Phone
             Debug.Log($"[Phone] State {state} {m_Native.Error}");
             m_Status.text = state switch
             {
-                "ready" => "Connected. Open an app, then look at the screen and pinch to touch it.",
+                "ready" => "Connected. Point your hand at the screen and pinch to touch it.",
                 "binding" => "Starting the screen...",
                 "need_permission" => "Take the phone out and allow CardboardXR in Shizuku's dialog.",
                 "denied" => "Shizuku permission denied. Tap Connect to ask again.",
@@ -238,6 +316,29 @@ namespace CardboardXR.Demos.Phone
             m_Material.color = Color.white;
             renderer.sharedMaterial = m_Material;
             m_Screen.AddComponent<PhoneScreenTouch>().Demo = this;
+        }
+
+        // The dot where the hand points: white, and yellow while touching the screen.
+        void BuildCursor()
+        {
+            var cursor = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            cursor.name = "Phone Hand Cursor";
+            Destroy(cursor.GetComponent<Collider>());
+            cursor.transform.SetParent(transform, false);
+            m_Cursor = cursor.GetComponent<Renderer>();
+            // A copy of the screen's unlit material, without its texture.
+            m_CursorMaterial = new Material(m_Material)
+            {
+                name = "Phone Hand Cursor",
+                mainTexture = null,
+                color = k_CursorReady,
+                // Drawn over the screen and the panels.
+                renderQueue = 3150,
+            };
+            m_Cursor.sharedMaterial = m_CursorMaterial;
+            m_Cursor.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            m_Cursor.receiveShadows = false;
+            m_Cursor.enabled = false;
         }
 
         void BuildToolbar()
