@@ -1,0 +1,92 @@
+# Builds the Android APK (with the Phone Apps demo) on GitHub's servers, so no local Unity is needed.
+# Runs on every push to main and from the Actions tab (Run workflow). The APK is in the run's
+# Artifacts, as CardboardXR-PhoneApps-apk (a zip holding the .apk).
+#
+# One-time setup: repo Settings > Secrets and variables > Actions, add UNITY_LICENSE (the contents of
+# a Unity .ulf license file), UNITY_EMAIL and UNITY_PASSWORD. See https://game.ci/docs/github/activation
+#
+# Optional, so updates install over earlier builds: ANDROID_KEYSTORE_BASE64 (a keystore, base64),
+# ANDROID_KEYSTORE_PASS (its password, also the key's) and ANDROID_KEY_ALIAS. Without them the APK
+# is signed with a debug key made fresh for each run, so uninstall the old build before installing
+# a new one.
+name: Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+    steps:
+      # Unity's Android image and the project's Library need more room than the runner leaves free.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Its own app id, so it installs next to the released CardboardXR instead of replacing it.
+      # game-ci runs Unity in Docker and only passes its own env vars in, so it's set in the file.
+      - name: Set app id
+        run: |
+          sed -i -E "s/^( *)Android: com\.brenpoly\.cardboardxr$/\1Android: com.cardboardxr.phoneapps/" ProjectSettings/ProjectSettings.asset
+          grep -q "Android: com.cardboardxr.phoneapps" ProjectSettings/ProjectSettings.asset || { echo "::error::app id not set"; exit 1; }
+
+      - uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-${{ hashFiles('Packages/packages-lock.json') }}
+          restore-keys: Library-Android-
+
+      - uses: game-ci/unity-builder@4423ee75828dff56037d1d1cfdac6b68e3a6ba00 # v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          # A Pro/Plus license activates with its serial instead of a .ulf file.
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          unityVersion: 6000.6.8f1
+          targetPlatform: Android
+          buildMethod: ProjectBootstrap.StereoBuilder.BuildAndroid
+          allowDirtyBuild: true
+
+      - name: Check the APK
+        run: |
+          ls -la Builds
+          test -f Builds/CardboardXR.apk || { echo "::error::No APK at Builds/CardboardXR.apk"; exit 1; }
+          sudo cp Builds/CardboardXR.apk CardboardXR-PhoneApps.apk
+          sudo chown "$(id -u):$(id -g)" CardboardXR-PhoneApps.apk
+          # The Phone demo's Java classes and Shizuku must be in it.
+          unzip -p CardboardXR-PhoneApps.apk 'classes*.dex' | grep -a -c "com/cardboardxr/phonescreen/PhoneScreenService" ||
+            { echo "::error::PhoneScreenService missing from the APK"; exit 1; }
+          unzip -p CardboardXR-PhoneApps.apk 'classes*.dex' | grep -a -c "rikka/shizuku/Shizuku" ||
+            { echo "::error::Shizuku missing from the APK"; exit 1; }
+
+      - name: Sign with the release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        if: env.HAS_KEYSTORE == 'true'
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -f -p 4 CardboardXR-PhoneApps.apk aligned.apk
+          "$BT/apksigner" sign --ks release.keystore --ks-pass env:KEYSTORE_PASS --key-pass env:KEYSTORE_PASS \
+            --ks-key-alias "${KEY_ALIAS:-cardboardxr}" --out CardboardXR-PhoneApps.apk aligned.apk
+          "$BT/apksigner" verify --print-certs CardboardXR-PhoneApps.apk | head -3
+          rm -f release.keystore aligned.apk
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: CardboardXR-PhoneApps-apk
+          path: CardboardXR-PhoneApps.apk
+          if-no-files-found: error
